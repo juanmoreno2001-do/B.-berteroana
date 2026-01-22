@@ -1,0 +1,416 @@
+getwd()
+.libPaths(new="C:/erre/erre.lib") 
+rm(list=ls()) #borrar el "environment"
+setwd("C:/erre/tesis/nicho")
+
+
+rm(list=ls())
+# Libreria  ---------------------------------------------------------------
+#install.packages("randomForest")
+#install.packages("randomForest") ########Con este comando instalo las librerias
+#install.packages("dismo")
+#install.packages("rgeos")
+#remotes::install_github("rspatial/geodata")
+##install.packages("dismo")
+#install.packages("sp")
+
+
+library(mapdata)
+library(sp)
+library(raster)
+library(dismo)
+library(rgeos)
+library(maptools)
+library(maps)
+library(randomForest)
+library(readxl)
+library(terra)
+library(geodata)
+library(geosphere)
+library(RColorBrewer)
+library(usdm)
+library(corrplot)
+
+# Puntos de ocurrencia  ---------------------------------------------------
+setwd("C:/erre/tesis/nicho")
+read_excel("puntos_ocurrencia.xlsx")
+puntos <- read_excel("puntos_ocurrencia.xlsx")
+puntos <- puntos[,c(1:2)]
+summary(puntos)#resumen de los datos
+
+
+
+# Preparación zona de estudio ---------------------------------------------
+#chi <- gadm(country = "CHL", level = 1,
+#            path = "./chile", resolution = 1)
+
+filename <- file.choose()#Abre una carpeta para introducir los vectores  #### chi1 y arg1
+chi <- readRDS(filename)#Chile 1
+
+#En el caso de se deban agregar mas paises
+#filename <- file.choose()
+#arg <- readRDS(filename)#Argentina
+
+#zone <- rbind(chi, arg) #Unir datos
+zone <- rbind(chi)
+plot(zone) #Mostrar datos 
+
+# Descargar BIOS ----------------------------------------------------------
+
+#bioall <- worldclim_tile(var ="bio", res = 0.5,
+#                         lon=-72, lat=-35, path = "./") #Descarga vaiables bioclimaticas para primer set
+
+#bioall_2 <- worldclim_tile(var ="bio", res = 0.5,
+#                          lon=-72, lat=-20, path = "./") #Descarga variables bioclimaticas para segundo set
+
+#bioall <- merge(bioall, bioall_2)#unir ambos tiles
+
+#Advertencia: si la descarga no funciona, ingresar las bis manualmente.
+#Advertencia 2: si funciono, pasar directamente a deliminar zona de estudio
+
+# Ingresar Bios -----------------------------------------------------------
+#Realizar este proceso para cada til
+
+################PRIMER TIL############################## zona norte
+#bpath <- "D:\\taller_sdm\\wc2.1_tiles" #Determina la ruta en donde se encuentran las variables
+bpath <- "C:/erre/tesis/nicho//wc2.1_tiles"
+
+#Seleccionar solo los archivos .tif
+raster_data<-list.files(path = bpath, pattern= "tile_40_wc2.1_30s_bio.tif")
+setwd(bpath)#ir a la ruta en donde estan las variables
+
+# Leer archivos como raster
+bioall <- stack(raster_data)
+
+nlayers(bioall) # corroborar si estan todos los layers (numero de layers)
+
+# proyectar, ver primero si las variables poseen el mismo sistema que los vectores
+projection(bioall) <- "+proj=longlat +datum=WGS84 +no_defs" 
+
+###############SEGUNDO TIL############################
+
+#bpath <- "D:\\taller_sdm\\wc2.1_tiles"
+bpath <- "C:/erre/tesis/nicho//wc2.1_tiles"
+
+#Seleccionar solo los archivos .tif
+raster_data_2<-list.files(path = bpath, pattern= "tile_52_wc2.1_30s_bio.tif")
+setwd(bpath)#ir a la ruta en donde estan las variables
+
+# Leer archivos como raster
+bioall_2 <- stack(raster_data_2)
+
+nlayers(bioall_2) # corroborar si estan todos los layers (numero de layers)
+
+# proyectar
+projection(bioall_2) <- "+proj=longlat +datum=WGS84 +no_defs"
+
+#Unir set de variables o renombrar objeto
+bioall <- merge(bioall, bioall_2)
+
+#o cambiar objeto si para fines practicos (un solo til)
+bioall <- bioall_2
+
+plot(bioall$tile_52_wc2.1_30s_bio_1)
+
+# Delimitar zona de estudio -----------------------------------------------
+#visualizar puntos para ver ubicación
+points(puntos$lon, puntos$lat, pch = 16, col = 'red')
+
+exx <- extent(-74, -70.3, -39, -34) #Delimitar zona
+bioall2 <- crop(bioall,exx) #Delimitar BIOS
+
+zone2 <- crop(zone, exx) #delimitar zona de estudio
+points(puntos$lon, puntos$lat, pch = 16, col = 'red') #Muestra los puntos
+
+#cambiar nombre
+names(bioall2) <- c("bio1","bio2","bio3","bio4","bio5",
+                    "bio6","bio7","bio8","bio9","bio10",
+                    "bio11","bio12","bio13","bio14","bio15",
+                    "bio16","bio17","bio18","bio19")
+
+#funcion raster
+bioall2 <- rast(bioall2)
+
+# Seleccion de variables --------------------------------------------------
+biolay <- subset(bioall2,c(5, 12, 13, 15))#Selecciona las BIOS
+
+
+#mascara para agrupar biovariables y zona
+biolay <- mask(biolay, zone2)
+puntos <- puntos[,c(1,2)]#seleccionamos solo los puntos
+#________________________MODELAMIENTO______________________________________
+
+#Me da error si no hago el plot ############################
+#Funcion require
+#require(geosphere)
+#require(randomForest)
+
+#biomod <- c(biomodT, biomodP)#No confundir con bio.all #estan todas las variables aca solo las seleccionadas
+biomod <- c("bio5", "bio12", "bio13", "bio15")
+#biomod <- subset(phym_data_2, subset = c("bio12", "bio13"))  (phym_data2 o biolay o bioall2???)
+biomod <- subset(bioall2, subset = c("bio5", "bio12", "bio13", "bio15"))
+En.vals <- na.omit(extract(biomod,puntos))
+
+#Comenzar el loop
+set.seed(1024) # semilla para repetivilidad
+seedindex <- as.integer(runif(85,1,100000))  # El primer argumento es el numero de repeticiones
+
+# empty lists and data frames to resume the loop output,
+# if the numner of repetitions change, change the "n" accordingly
+p.list <- vector("list",85) #si arriba se cambia el numero de repetitividad, cambiar aca
+#p2.list <- vector("list",100) #cambiar aca tambien
+p.tab <- data.frame(auc=rep(0,85),has=rep(0,85)) #cambiar aca tambien
+results <- list()
+TPR <- list()
+TNR <- list()
+t <- list()
+
+################################ Datos del profe jaime #################################
+#setwd("D:/articulo_phymaturus/1_MaxEnt")  
+#trn_bck <- read_excel("train_bck.xlsx")
+
+#trn <- read_excel("train.xlsx")
+#install.packages("randomForest")
+#library(randomForest)
+#Loop para modelo actual
+##########################################################################################
+
+for(i in 1:85){
+  tryCatch({
+    set.seed(seedindex[i])
+
+    # extract values
+    En.vals <- na.omit(extract(biolay,puntos)) #Extraemos los valores climaticos para los puntos
+    
+    #validación cruzada
+    group <- dismo::kfold(En.vals, 3) #dividir el set de datos en tres grupos
+    pres_train <- En.vals[group != 1, 2:4] # presencias actuales, remover la ID
+    pres_test <- En.vals[group == 1, 2:4] #para evaluar el modelo
+    
+    backg <- spatSample(biolay, 147, "random", na.rm=TRUE, as.points=F) #100 puntos de fondo aleatorio
+    group <- dismo::kfold(backg, 3) #dividir el set de datos del background en tres grupos #### cambiar numero####
+    backg_train <- backg[group != 2, ] # actual data set background
+    backg_test <- backg[group == 2, ] #background para evaluar el modelo
+    
+    # Unir una variable binaria, datos de presencia y de fondo y preparar los datos para la ejecución del modelo
+    pb_train <- c(rep(1, nrow(pres_train)), rep(0,nrow(backg_train)))#presencias (1) y ausencias (0)
+    envtrain <- rbind(pres_train, backg_train)
+    envtrain <- data.frame(cbind(pa=pb_train, envtrain))#presencias, ausencias y datos ambientales
+    head(envtrain)
+    
+    # use "pa" as continuous (as it is) for regression
+    # for classification use: factor(pa)
+    model <- model <- pa ~ bio5 + bio12 + bio13 + bio15         # model by node purity
+    rf <- randomForest(model, data=envtrain)
+    erf <- dismo::evaluate(pres_test, backg_test, rf)#evaluador del modelo
+    varImpPlot(rf)#importancia de las variables
+    
+    # for plot rf predictions (change model each time you need)
+    pr <- predict(biolay, rf)#predicción
+    
+    p.list[[i]] <- pr
+    #p2.list[[i]] <- pr2
+    p.tab[i,1] <- erf@auc
+    #p.tab[i,2] <- pr2.a[2]
+    results[[i]] <- erf
+    TPR[[i]] <- erf@TPR
+    TNR[[i]] <- erf@TNR
+    t[[i]] <- erf@t
+    #p.tab[i,3] <- erf@confusion[3] #probando
+  }, error=function(e){cat("ERROR :",conditionMessage(e), "\n")})
+}
+
+p.list
+#p2.list
+p.tab
+results
+TPR <- list()
+TNR <- list()
+
+present <- p.list[!sapply(p.list,is.null)]
+
+# agregate in a ultiband object
+present2 <- rast(present)
+
+#Valores medios de los raster
+pre.mean <- app(present2,mean)
+
+#library("RColorBrewer")
+
+rgb.palette <- colorRampPalette(c("snow2", "snow3", "seagreen","yellow", "orange", "firebrick"), space = "rgb")
+
+#plot mapa
+plot(pre.mean, col=rgb.palette(200), axes=T,legend=T)
+plot(zone, add=T)
+points(puntos$lon, puntos$lat, pch = 17, col = '#000080', cex = 1)
+
+
+minmax(pre.mean)
+#guardar mapa
+#'writeRaster(x = pr, filename = 'C:/erre/tesis/nicho', overwrite = TRUE)
+
+#####################################################################
+
+# Obtener la importancia de las variables
+var_importance <- importance(rf)
+
+# Mostrar la estructura de var_importance para ver las columnas
+print(var_importance)
+
+# Calcular el porcentaje utilizando la primera columna, si existen
+if (ncol(var_importance) > 0) {
+  importance_percentage <- (var_importance[, 1] / sum(var_importance[, 1])) * 100
+  # Mostrar los porcentajes
+  importance_percentage
+} else {
+  stop("No se encontraron columnas de importancia en var_importance.")
+}
+
+##################################################################
+#Seleccion de variables: correlacion entre variables
+pnts_data <- extract(bioall2,puntos)
+pnts_data <- pnts_data[,-c(1)]#quitar id
+
+#install.packages("corrplot")
+#library(corrplot)
+cor_mat <- cor(pnts_data, method='spearman')
+
+corrplot.mixed(cor_mat, tl.pos='lt', tl.cex=0.6,
+               number.cex=0.5, addCoefasPercent=T)
+
+#ANALISIS VIF
+#install.packages("usdm")
+library(usdm)
+vif.vrs <- vifstep(x = pnts_data, th = 10 )
+vif.vrs
+
+############################FIN SDM PRESENTE#########################
+
+
+# modelo futuro -----------------------------------------------------------
+
+#seleccionar variables
+#biot.f <- subset(biolay, subset = c("bio7")) 
+
+
+#biot.f <- subset(biolay, subset = c("bio11","bio13"))
+biop.f <- subset(biolay, subset = c("bio5", "bio12", "bio13", "bio15"))
+
+
+#1 modificar variables
+
+#Variables relacionadas con la temperatura
+#biomodt.f <- app(biot.f,fun=function(x){x+1.4})
+# Sumar el aumento de temperatura a las capas existentes
+#biomodt.f <- app(biot.f, fun = function(x) {x + 1.4}) 
+
+
+#Variables relacionadas con la Precipitacion
+# biomodp.f <- app(biop.f,fun=function(x){x-(x*17.4)})
+#biomodp.f <- app(biop.f, fun=function(x){x * 0.826})
+biomodp.f <- app(biop.f, fun = function(x) {x * (1 - 0.174)}) 
+
+#unir variables y modificar nombre
+#biolay.f <- c(biomodt.f, biomodp.f)
+biolay.f <- c(biomodp.f)
+names(biolay.f) <- c("bio5", "bio12", "bio13", "bio15")
+
+#Funcion require
+require(geosphere)
+require(randomForest)
+
+set.seed(1024) # funcion generadora (semilla)
+seedindex <- as.integer(runif(85,1,100000))  # the first argument is the number of repetitions (15)
+
+# empty lists and data frames to resume the loop output,
+# if the numner of repetitions change, change the "n" accordingly
+f.list <- vector("list",85)#100
+#f2.list <- vector("list",100)#100
+f.tab <- data.frame(auc=rep(0,85),has=rep(0,85))
+
+
+for(i in 1:85){
+  tryCatch({
+    set.seed(seedindex[i])
+    # extract values
+    En.vals <- na.omit(extract(biolay,puntos)) #valores presentes!!
+    
+    #validación cruzada
+    group <- dismo::kfold(En.vals, 3) #dividir el set de datos en tres grupos
+    pres_train.f <- En.vals[group != 1, 2:4] # presencias actuales, remover la ID
+    pres_test.f <- En.vals[group == 1, 2:4] #para evaluar el modelo
+    
+    #background futuro
+    backg.f <- spatSample(biolay.f, 147, "random", na.rm=TRUE, as.points=F) #100 puntos de fondo aleatorio
+    group.f <- dismo::kfold(backg.f, 3) #dividir el set de datos del background en tres grupos
+    backg_train.f <- backg[group.f != 2, ] # actual data set, background futuro
+    backg_test.f <- backg[group.f == 2, ] #background para evaluar el modelo
+    
+    # Unir una variable binaria, datos de presencia y de fondo y preparar los datos para la ejecución del modelo
+    pb_train.f <- c(rep(1, nrow(pres_train.f)), rep(0,nrow(backg_train.f)))#presencias (1) y ausencias (2)
+    envtrain.f <- rbind(pres_train.f, backg_train.f)
+    envtrain.f <- data.frame(cbind(pa=pb_train.f, envtrain.f))#presencias, ausencias y datos ambientales
+    head(envtrain)
+    
+    # use "pa" as continuous (as it is) for regression
+    # for classification use: factor(pa)
+    model.f <- model <- pa ~ bio5 + bio12 + bio13 + bio5 # model by node purity
+    rf.f <- randomForest(model.f, data=envtrain.f)
+    erf.f <- dismo::evaluate(pres_test.f, backg_test.f, rf.f)#evaluador del modelo
+    varImpPlot(rf)#importancia de las variables
+    
+    # for plot rf predictions (change model each time you need)
+    fr <- predict(biolay.f, rf.f)#predicción
+    
+    #fr2 <- as.polygons(fr > 0.75)
+    #fr2.a <- expanse(fr2, unit="ha") 
+    #erf.f@auc
+    #fr2.a
+    
+    f.list[[i]] <- fr
+    #f2.list[[i]] <- fr2
+    f.tab[i,1] <- erf.f@auc
+    #f.tab[i,2] <- fr2.a[2]
+  }, error=function(e){cat("ERROR :",conditionMessage(e), "\n")})
+}
+
+
+vls <- terra::extract(pre.mean, puntos)
+
+future <- f.list[!sapply(f.list,is.null)]
+# make a multiband saptRaster with all the non-null layers
+future2 <- rast(future)
+
+#mean value across rasters
+fut.mean <- app(future2,mean)
+
+#library("RColorBrewer")
+
+rgb.palette <- colorRampPalette(c("snow2", "snow3", "seagreen","yellow", "orange", "firebrick"), space = "rgb")
+
+#plot mapa
+plot(fut.mean, col=rgb.palette(200), axes=T,legend=T)
+plot(zone, add=T)
+points(puntos$lon, puntos$lat, pch = 17, col = '#000080', cex = 1)
+
+
+#fr.sum <- as.polygons(pre.mean> 0.7)
+#fr.sum.a <- expanse(fr.sum, unit="ha")[2]
+#plot(fr.sum[2], add=T)
+
+##############Analisis de idoneidad#############################reduccion del area
+pr.sum <- as.polygons(pr > 0.5) #pr o fr
+pr.sum.a <- expanse(pr.sum, unit="ha")[2]
+pr.sum.a
+
+
+fr.sum <- as.polygons(fr > 0.5) #pr o fr
+fr.sum.a <- expanse(fr.sum, unit="ha")[2]
+fr.sum.a
+
+
+minmax(fut.mean)
+
+#guardar mapa
+library(writexl)
+writeRaster(x = fut.mean, filename = 'D:/taller_sdm/tif/roseus_1010.tif', overwrite = TRUE)
